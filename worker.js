@@ -48,11 +48,109 @@ async function downloadCsv(url, env) {
   });
 }
 
+function cairoDay() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+// Private usage counter. Stores only per-day totals (page opens, product views, add-to-cart taps,
+// WhatsApp taps per product id). No IP, no user agent, no cookies, no per-visitor data.
+async function recordEvent(request, env) {
+  if (!env.STATS) return new Response(null, { status: 204 });
+  let b;
+  try {
+    const txt = await request.text();
+    if (txt.length > 4000) return new Response(null, { status: 204 });
+    b = JSON.parse(txt);
+  } catch { return new Response(null, { status: 204 }); }
+  const clean = (o) => {
+    const r = {};
+    for (const [k, v] of Object.entries(o || {})) {
+      const id = Number(k), n = Number(v);
+      if (Number.isInteger(id) && id >= 0 && id < 500 && Number.isFinite(n) && n > 0) r[id] = Math.min(Math.floor(n), 20);
+    }
+    return r;
+  };
+  const add = { v: clean(b.v), a: clean(b.a), w: clean(b.w), n: b.n ? 1 : 0 };
+  if (!Object.keys(add.v).length && !Object.keys(add.a).length && !Object.keys(add.w).length && !add.n) {
+    return new Response(null, { status: 204 });
+  }
+  const key = 'd:' + cairoDay();
+  const cur = (await env.STATS.get(key, 'json')) || { n: 0, v: {}, a: {}, w: {} };
+  cur.n = (cur.n || 0) + add.n;
+  for (const f of ['v', 'a', 'w']) {
+    cur[f] = cur[f] || {};
+    for (const [id, c] of Object.entries(add[f])) cur[f][id] = (cur[f][id] || 0) + c;
+  }
+  await env.STATS.put(key, JSON.stringify(cur), { expirationTtl: 60 * 60 * 24 * 400 });
+  return new Response(null, { status: 204 });
+}
+
+const STATS_HTML = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>إحصائيات زهرة</title>
+<style>body{font-family:system-ui,Tahoma,sans-serif;background:#f6f3ef;color:#222;margin:0;padding:16px;max-width:760px;margin-inline:auto}h1{font-size:1.2rem}h2{font-size:1rem;margin:22px 0 8px}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.c{background:#fff;border-radius:12px;padding:12px}.c b{display:block;font-size:1.5rem;color:#2f7a5a}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}td,th{padding:8px 10px;border-bottom:1px solid #eee;text-align:right;font-size:.9rem}th{background:#eef5f1}td.n{text-align:center;width:64px}
+.r{display:flex;gap:8px;margin:8px 0}.r button{border:0;background:#fff;border-radius:999px;padding:8px 14px;font-size:.9rem}.r button.on{background:#2f7a5a;color:#fff}.note{color:#777;font-size:.8rem;margin-top:18px}</style></head><body>
+<h1>إحصائيات متجر زهرة 🌿</h1><div class="r" id="rng"></div><div id="out">جاري التحميل...</div>
+<p class="note">الأرقام تقريبية (بتتحسب من غير أي بيانات شخصية). "فتح الصفحة" = كل مرة حد يفتح المتجر. "مشاهدات" = فتح صفحة المنتج. "أضيف للسلة" بتتحسب كل مرة بتتضغط. "واتساب" = ضغطة زر الطلب على واتساب من صفحة المنتج.</p>
+<script>
+const DATA=__DATA__;
+let days=7;
+function el(h){return h}
+async function products(){
+  const t=await (await fetch('/')).text();
+  const m=t.match(/const CATEGORIES = (\\[.*\\]);/);
+  const cats=JSON.parse(m[1]);const P=[];
+  [false,true].forEach(late=>cats.forEach(c=>c.items.forEach(p=>{if(!!p.late===late)P.push(p.name)})));
+  return P;
+}
+function sum(f,from){const r={};for(const d of DATA){if(d.day<from)continue;for(const[k,v]of Object.entries(d[f]||{}))r[k]=(r[k]||0)+v}return r}
+async function draw(){
+  const P=await products();
+  const from=days>=9999?'0000':new Date(Date.now()-(days-1)*864e5+2*36e5).toISOString().slice(0,10);
+  const v=sum('v',from),a=sum('a',from),w=sum('w',from);
+  const visits=DATA.filter(d=>d.day>=from).reduce((s,d)=>s+(d.n||0),0);
+  const tot=o=>Object.values(o).reduce((s,x)=>s+x,0);
+  const ids=[...new Set([...Object.keys(v),...Object.keys(a),...Object.keys(w)])].sort((x,y)=>(v[y]||0)+(a[y]||0)*2-(v[x]||0)-(a[x]||0)*2);
+  let h='<div class="cards"><div class="c"><b>'+visits+'</b>فتح الصفحة</div><div class="c"><b>'+tot(v)+'</b>مشاهدات منتجات</div><div class="c"><b>'+tot(a)+'</b>أضيف للسلة</div><div class="c"><b>'+tot(w)+'</b>ضغطات واتساب</div></div>';
+  h+='<h2>المنتجات (الأكتر اهتمامًا الأول)</h2><table><tr><th>المنتج</th><th>مشاهدات</th><th>سلة</th><th>واتساب</th></tr>';
+  for(const i of ids)h+='<tr><td>'+(P[i]||('منتج '+i)).replace(/</g,'&lt;')+'</td><td class="n">'+(v[i]||0)+'</td><td class="n">'+(a[i]||0)+'</td><td class="n">'+(w[i]||0)+'</td></tr>';
+  h+='</table>';if(!ids.length)h+='<p>لسه مفيش بيانات في الفترة دي.</p>';
+  h+='<h2>حسب اليوم</h2><table><tr><th>اليوم</th><th>فتح</th><th>مشاهدات</th><th>سلة</th></tr>';
+  for(const d of DATA.filter(d=>d.day>=from).sort((x,y)=>y.day.localeCompare(x.day)))h+='<tr><td>'+d.day+'</td><td class="n">'+(d.n||0)+'</td><td class="n">'+tot(d.v||{})+'</td><td class="n">'+tot(d.a||{})+'</td></tr>';
+  document.getElementById('out').innerHTML=h+'</table>';
+  document.getElementById('rng').innerHTML=[[1,'النهارده'],[7,'٧ أيام'],[30,'٣٠ يوم'],[9999,'الكل']].map(([n,l])=>'<button class="'+(n===days?'on':'')+'" onclick="days='+n+';draw()">'+l+'</button>').join('');
+}
+draw();
+</script></body></html>`;
+
+async function statsPage(url, env) {
+  if (!env.ORDER_KEY || url.searchParams.get('key') !== env.ORDER_KEY) {
+    return new Response('not found', { status: 404 });
+  }
+  const data = [];
+  if (env.STATS) {
+    const list = await env.STATS.list({ prefix: 'd:' });
+    for (const k of list.keys) {
+      const v = await env.STATS.get(k.name, 'json');
+      if (v) data.push({ day: k.name.slice(2), ...v });
+    }
+  }
+  return new Response(STATS_HTML.replace('__DATA__', JSON.stringify(data).replace(/</g, '\\u003c')), {
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' }
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/api/order' && request.method === 'POST') {
       return recordOrder(request, env);
+    }
+    if (url.pathname === '/api/e' && request.method === 'POST') {
+      return recordEvent(request, env);
+    }
+    if (url.pathname === '/stats' && request.method === 'GET') {
+      return statsPage(url, env);
     }
     if (url.pathname === '/orders.csv' && request.method === 'GET') {
       return downloadCsv(url, env);

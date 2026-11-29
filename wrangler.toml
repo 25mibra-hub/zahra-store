@@ -12,6 +12,11 @@ binding = "ASSETS"
 binding = "ORDERS"
 id = "dab5f4bf412640da9bbb94ce9a0f67df"
 
+# KV namespace for the private usage counter (STATS). Create with: npx wrangler kv namespace create zahra-stats
+[[kv_namespaces]]
+binding = "STATS"
+id = "232f099472564d5ea6dc9c2c1bc14bf3"
+
 # Secret download key for the orders CSV: set with
 #   npx wrangler secret put ORDER_KEY
 # or in the dashboard (Settings > Variables and Secrets).
