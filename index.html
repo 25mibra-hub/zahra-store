@@ -122,13 +122,16 @@ footer a{color:var(--green-dark);text-decoration:none;font-weight:700}
 .reviews h2{font-size:1.2rem;font-weight:800;margin-bottom:4px}
 .reviews .sub{font-size:.8rem;color:var(--muted);margin-bottom:14px}
 .rev-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
-.rev-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:var(--shadow)}
-.rev-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:.85rem;font-weight:800}
+.rev-grid.few{display:flex;flex-wrap:wrap;justify-content:center}
+.rev-grid.few .rev-card{flex:1 1 250px;max-width:360px}
+.rev-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:6px}
+.rev-top{display:flex;justify-content:space-between;align-items:center;font-size:.85rem;font-weight:800}
 .rev-top .stars{color:#e0a526;letter-spacing:1px}
 .rev-text{font-size:.88rem;line-height:1.8}
-.rev-meta{margin-top:8px;font-size:.72rem;color:var(--muted)}
-.rev-empty{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:18px;text-align:center;font-size:.88rem;line-height:1.9}
-.rev-cta{text-decoration:none;display:inline-block;margin-top:10px;background:var(--green);color:#fff;font-weight:800;font-size:.85rem;padding:10px 18px;border-radius:12px}
+.rev-shot{display:block;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#fff}
+.rev-shot img{display:block;width:100%;height:auto}
+.rev-meta{margin-top:auto;font-size:.72rem;color:var(--muted)}
+.rev-cta{text-decoration:none;display:inline-block;margin-top:12px;background:var(--green);color:#fff;font-weight:800;font-size:.85rem;padding:10px 18px;border-radius:12px}
 
 /* Product page */
 .card-img,.card-name{cursor:pointer}
@@ -182,9 +185,9 @@ footer a{color:var(--green-dark);text-decoration:none;font-weight:700}
 
 <main id="catalog"></main>
 
-<section class="reviews" id="reviews" aria-label="آراء العملاء">
+<section class="reviews" id="reviews" aria-label="آراء العملاء" hidden>
   <h2>⭐ آراء عملائنا</h2>
-  <div class="sub">تقييمات حقيقية من صفحتنا على فيسبوك</div>
+  <div class="sub">كلام حقيقي من عميلاتنا 💚</div>
   <div id="revList"></div>
 </section>
 
@@ -430,16 +433,19 @@ routeProduct();
 const FB_REVIEWS_URL='https://www.facebook.com/ZahraNatProducts/';
 function escHtml(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function renderReviews(list){
-  const box=document.getElementById('revList');
-  const ok=(list||[]).filter(r=>r&&r.approved===true&&r.text);
-  if(!ok.length){
-    box.innerHTML='<div class="rev-empty">لسه مفيش آراء معروضة هنا 🌿<br>جربتي منتجاتنا؟ شاركينا رأيك على صفحتنا على فيسبوك.<br><a class="rev-cta" href="'+FB_REVIEWS_URL+'" target="_blank" rel="noopener">اكتبي رأيك على فيسبوك</a></div>';
-    return;
-  }
-  box.innerHTML='<div class="rev-grid">'+ok.map(r=>{
-    const stars=r.rating?'<span class="stars" aria-label="'+r.rating+' من 5">'+'★'.repeat(r.rating)+'☆'.repeat(5-r.rating)+'</span>':(r.recommends===true?'<span>👍 بتنصح بيها</span>':'<span></span>');
-    return '<div class="rev-card"><div class="rev-top"><span>'+escHtml(r.name||'عميلة من زهرة')+'</span>'+stars+'</div><div class="rev-text">'+escHtml(r.text)+'</div><div class="rev-meta">'+escHtml(r.date||'')+' · '+escHtml(r.source||'فيسبوك')+'</div></div>';
-  }).join('')+'</div><div style="text-align:center"><a class="rev-cta" href="'+FB_REVIEWS_URL+'" target="_blank" rel="noopener">شوفي كل الآراء على فيسبوك</a></div>';
+  const sec=document.getElementById('reviews'), box=document.getElementById('revList');
+  const ok=(list||[]).filter(r=>r&&r.approved===true&&(r.text||r.image));
+  if(!ok.length){ sec.hidden=true; return; }
+  const cards=ok.map(r=>{
+    const first=String(r.name||'').trim().split(/\s+/)[0]||'عميلة من زهرة';
+    const stars=r.rating?'<span class="stars" aria-label="'+r.rating+' من 5">'+'★'.repeat(r.rating)+'☆'.repeat(5-r.rating)+'</span>':'<span></span>';
+    const shot=r.image?'<a class="rev-shot" href="'+escHtml(r.image)+'" target="_blank" rel="noopener"><img src="'+escHtml(r.image)+'" alt="رأي '+escHtml(first)+'" loading="lazy"></a>':'';
+    const txt=r.text?'<div class="rev-text">'+escHtml(r.text)+'</div>':'';
+    const meta=(r.date||r.source)?'<div class="rev-meta">'+escHtml([r.date,r.source].filter(Boolean).join(' · '))+'</div>':'';
+    return '<div class="rev-card"><div class="rev-top"><span>'+escHtml(first)+'</span>'+stars+'</div>'+shot+txt+meta+'</div>';
+  }).join('');
+  box.innerHTML='<div class="rev-grid'+(ok.length<=3?' few':'')+'">'+cards+'</div><div style="text-align:center"><a class="rev-cta" href="'+FB_REVIEWS_URL+'" target="_blank" rel="noopener">شوفي كل الآراء على فيسبوك</a></div>';
+  sec.hidden=false;
 }
 fetch((window.REVIEWS_SRC||'reviews.json')+'?v='+Date.now()).then(r=>r.ok?r.json():[]).catch(()=>[]).then(d=>renderReviews(Array.isArray(d)?d:d.reviews));
 
