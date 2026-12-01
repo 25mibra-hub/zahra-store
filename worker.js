@@ -143,6 +143,9 @@ async function statsPage(url, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/google9fdfea4b04787c83.html' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return new Response('google-site-verification: google9fdfea4b04787c83.html', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
     if (url.pathname === '/api/order' && request.method === 'POST') {
       return recordOrder(request, env);
     }
