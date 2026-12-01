@@ -469,5 +469,37 @@ fetch((window.REVIEWS_SRC||'reviews.json')+'?v='+Date.now()).then(r=>r.ok?r.json
   setInterval(flush,30000);
 })();
 </script>
+
+<!-- ===== Meta Pixel (inert until a Pixel ID is set below; sends no names, phones or addresses) ===== -->
+<script>
+const META_PIXEL_ID = '1191599743810607'; /* put the numeric Pixel ID between the quotes */
+(function(){
+  if(!/^\d{8,20}$/.test(META_PIXEL_ID)) return;
+  !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
+  fbq('init', META_PIXEL_ID);
+  fbq('track', 'PageView');
+  const cur='EGP';
+  const item=p=>({content_ids:['p'+p.id],content_name:p.name,content_type:'product',value:p.price,currency:cur});
+  /* ViewContent: when a product page opens */
+  let lastV=-1;
+  function view(){ const m=location.hash.match(/^#p(\d+)$/); if(m&&PRODUCTS[+m[1]]){ if(+m[1]!==lastV){ lastV=+m[1]; fbq('track','ViewContent',item(PRODUCTS[+m[1]])); } } else lastV=-1; }
+  window.addEventListener('hashchange',view); view();
+  /* AddToCart */
+  const _add=addToCart; addToCart=function(id){ try{ fbq('track','AddToCart',item(PRODUCTS[id])); }catch(e){} return _add.apply(this,arguments); };
+  /* InitiateCheckout: when the cart is opened with items in it */
+  const _tog=toggleCart; toggleCart=function(open){ try{ if(open&&cartCount()>0) fbq('track','InitiateCheckout',{content_ids:Object.keys(cart).map(i=>'p'+i),content_type:'product',num_items:cartCount(),value:cartTotal(),currency:cur}); }catch(e){} return _tog.apply(this,arguments); };
+  /* Purchase = order submitted from the store (name + phone filled) */
+  const _co=checkout; checkout=function(){
+    let ok=false, payload=null;
+    try{ ok=!!(document.getElementById('fName').value.trim()&&document.getElementById('fPhone').value.trim()&&cartCount()>0);
+      if(ok) payload={content_ids:Object.keys(cart).map(i=>'p'+i),content_type:'product',num_items:cartCount(),value:cartTotal(),currency:cur}; }catch(e){}
+    const r=_co.apply(this,arguments);
+    try{ if(ok) fbq('track','Purchase',payload); }catch(e){}
+    return r;
+  };
+  /* Contact = WhatsApp click (header link or product-page button) */
+  document.addEventListener('click',function(e){ const a=e.target&&e.target.closest&&e.target.closest('a[href*="wa.me"]'); if(a) try{ fbq('track','Contact'); }catch(x){} });
+})();
+</script>
 </body>
 </html>
