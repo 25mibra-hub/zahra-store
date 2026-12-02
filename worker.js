@@ -7,6 +7,30 @@ function csvCell(v) {
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
+function cleanItems(items) {
+  if (!Array.isArray(items)) return [];
+  return items.slice(0, 60).map(it => ({
+    name: String((it && it.name) || '').slice(0, 160),
+    qty: Math.max(1, Math.min(999, Math.floor(Number(it && it.qty)) || 1)),
+    price: Number(it && it.price) || 0
+  })).filter(it => it.name);
+}
+
+// Items for the CSV, one line per cart line joined with " | ".
+// Telegram orders store ready-made text lines; store orders store {name, qty, price}.
+function itemsText(items) {
+  if (items == null || items === '') return '';
+  if (typeof items === 'string') return items.replace(/^\s*[•·\-]\s*/, '');
+  if (!Array.isArray(items)) return '';
+  return items.map(it => {
+    if (typeof it === 'string') return it.replace(/^\s*[•·\-]\s*/, '');
+    if (!it || typeof it !== 'object') return '';
+    const name = it.name || '';
+    const qty = Number(it.qty) || 1, price = Number(it.price) || 0;
+    return name ? name + ' × ' + qty + (price ? ' = ' + (price * qty) + ' جنيه' : '') : '';
+  }).filter(Boolean).join(' | ');
+}
+
 async function recordOrder(request, env) {
   let o;
   try { o = await request.json(); } catch { return new Response('bad json', { status: 400 }); }
@@ -17,9 +41,14 @@ async function recordOrder(request, env) {
     name, phone,
     phone2: String(o.phone2 || ''),
     city: String(o.city || ''), address: String(o.address || ''), notes: String(o.notes || ''),
-    ts: o.ts || new Date().toISOString()
+    ts: o.ts || new Date().toISOString(),
+    ref: '',
+    items: cleanItems(o.items),
+    total: Number(o.total) || 0,
+    source: 'store'
   };
   const id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  rec.ref = id.split('-').pop().toUpperCase();
   await env.ORDERS.put(id, JSON.stringify(rec));
   return Response.json({ ok: true });
 }
@@ -29,15 +58,15 @@ async function downloadCsv(url, env) {
     return new Response('not found', { status: 404 });
   }
   const list = await env.ORDERS.list();
-  const rows = [['التاريخ', 'الاسم', 'الموبايل', 'موبايل إضافي', 'المحافظة/المدينة', 'العنوان', 'ملاحظات']];
+  const rows = [['التاريخ', 'الاسم', 'الموبايل', 'موبايل إضافي', 'المحافظة/المدينة', 'العنوان', 'ملاحظات', 'رقم الطلب', 'المنتجات', 'الإجمالي', 'المصدر']];
   const recs = [];
   for (const k of list.keys) {
     const v = await env.ORDERS.get(k.name, 'json');
-    if (v) recs.push(v);
+    if (v) { v._key = k.name; recs.push(v); }
   }
   recs.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   for (const r of recs) {
-    rows.push([r.ts, r.name, r.phone, r.phone2 || '', r.city, r.address, r.notes]);
+    rows.push([r.ts, r.name, r.phone, r.phone2 || '', r.city, r.address, r.notes, String(r.ref || String(r._key || '').split('-').pop()).toUpperCase(), itemsText(r.items), r.total != null && r.total !== '' && r.total !== 0 ? r.total : '', r.source || 'store']);
   }
   const csv = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\n');
   return new Response(csv, {
