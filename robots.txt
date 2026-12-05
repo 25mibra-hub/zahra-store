@@ -2,7 +2,5 @@ User-agent: *
 Allow: /
 Disallow: /stock/
 Disallow: /api/
-Disallow: /orders.csv
-Disallow: /stats
 
 Sitemap: https://zahra-store.t9qk1b.workers.dev/sitemap.xml
