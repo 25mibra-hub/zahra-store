@@ -35,6 +35,21 @@ function rateLimited(ip) {
   return false;
 }
 
+// Same idea for the analytics counter, but with its own bucket: it must never be able to
+// burn the KV write quota that customer orders depend on.
+const STATS_WRITE_CAP = 400;
+const RL_E_WINDOW_MS = 10 * 60 * 1000, RL_E_MAX = 120, RL_E = new Map();
+function rateLimitedEvents(ip) {
+  const now = Date.now();
+  let hits = RL_E.get(ip);
+  if (!hits) { hits = []; RL_E.set(ip, hits); }
+  while (hits.length && now - hits[0] > RL_E_WINDOW_MS) hits.shift();
+  if (hits.length >= RL_E_MAX) return true;
+  hits.push(now);
+  if (RL_E.size > 20000) for (const [k, v] of RL_E) { if (!v.length || now - v[v.length - 1] > RL_E_WINDOW_MS) RL_E.delete(k); }
+  return false;
+}
+
 async function turnstileOk(token, ip, env) {
   if (!env.TURNSTILE_SECRET) return true; // not configured: never break the shop
   if (!token) return false;
@@ -173,6 +188,11 @@ async function recordEvent(request, env) {
   }
   const key = 'd:' + cairoDay();
   const cur = (await env.STATS.get(key, 'json')) || { n: 0, v: {}, a: {}, w: {} };
+  // Hard daily cap on counter writes: the KV free plan allows 1,000 writes a day for the
+  // whole account, and customer orders come out of the same pot. Once the counter has spent
+  // its share, it goes quiet instead of starving the order writes.
+  if ((cur.writes || 0) >= STATS_WRITE_CAP) return new Response(null, { status: 204 });
+  cur.writes = (cur.writes || 0) + 1;
   cur.n = (cur.n || 0) + add.n;
   for (const f of ['v', 'a', 'w']) {
     cur[f] = cur[f] || {};
@@ -257,6 +277,9 @@ export default {
       return secure(await recordOrder(request, env, ip));
     }
     if (url.pathname === '/api/e' && request.method === 'POST') {
+      if (foreignRequest(request)) return secure(new Response(null, { status: 204 }));
+      const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (rateLimitedEvents(ip)) return secure(new Response(null, { status: 429 }));
       return secure(await recordEvent(request, env));
     }
     if (url.pathname === '/stats' && request.method === 'GET') {
