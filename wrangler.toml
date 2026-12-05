@@ -5,7 +5,8 @@ main = "worker.js"
 [assets]
 directory = "."
 binding = "ASSETS"
-run_worker_first = ["/google9fdfea4b04787c83.html"]
+# every request goes through the worker so security headers apply to assets too
+run_worker_first = true
 
 # KV namespace for order records - create once in the Cloudflare dashboard
 # (Workers & Pages > zahra-store > Bindings > KV) and put its ID here.
