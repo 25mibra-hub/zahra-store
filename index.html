@@ -245,6 +245,7 @@ footer a{color:var(--green-dark);text-decoration:none;font-weight:700}
       إتمام الطلب عبر واتساب
     </button>
     <div class="form-error" id="formError">من فضلك اكتب الاسم ورقم الموبايل قبل إتمام الطلب 🙏</div>
+    <div id="orderNote" style="display:none;color:#2f7a5a;font-size:.85rem;line-height:1.6;margin-top:8px">تم فتح واتساب بطلبك ✅ المتجر هيأكد الطلب معاك على واتساب.</div>
     <button class="clear-btn" onclick="clearCart()">تفريغ السلة</button>
   </div>
 </aside>
@@ -416,6 +417,7 @@ function checkout(){
   const err = document.getElementById('formError');
   if (!name || !phone){ err.style.display = 'block'; return; }
   err.style.display = 'none';
+  const note0 = document.getElementById('orderNote'); if (note0) note0.style.display = 'none';
 
   const lines = Object.keys(cart).map(id => {
     const p = PRODUCTS[id], q = cart[id];
@@ -442,11 +444,23 @@ function checkout(){
   };
   window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(msg)}`, '_blank');
 
-  // سجّل الطلب في الشيت بعد توكن التحقق، من غير ما يعطّل واتساب لو التحقق فشل
-  tsGet().then(function (tok) {
-    if (tok) order.turnstile_token = tok;
+  // سجّل الطلب في الشيت بعد توكن التحقق. لو التسجيل فشل بنعيد مرة واحدة بس،
+  // ولو فشل تاني بنقول للعميل بصراحة إن الطلب رايح على واتساب والمتجر هيأكده هناك.
+  postOrder(order, tsGet, false).then(function (ok) {
+    if (!ok) { const n = document.getElementById('orderNote'); if (n) n.style.display = 'block'; }
+  });
+}
+
+function postOrder(order, getToken, isRetry){
+  return getToken().then(function (tok) {
     tsToken = null;
-    try { fetch('/api/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(order) }).catch(function () {}); } catch (e) {}
+    if (tok) order.turnstile_token = tok; else delete order.turnstile_token;
+    return fetch('/api/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(order) })
+      .then(function (r) { return r.ok; })
+      .catch(function () { return false; });
+  }).then(function (ok) {
+    if (ok || isRetry) return ok;
+    return postOrder(order, getToken, true);
   });
 }
 
