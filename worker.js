@@ -2,8 +2,66 @@
 // Orders are stored in the ORDERS KV namespace (private to the store owner's Cloudflare account).
 // CSV download is protected by a secret key in the URL (set as ORDER_KEY var/secret).
 
+// --- security: response headers, https redirect, admin-path hiding, rate limit ---
+const SEC_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; script-src 'self' 'unsafe-inline' https://connect.facebook.net https://challenges.cloudflare.com; connect-src 'self' https://www.facebook.com https://connect.facebook.net https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://wa.me"
+};
+function secure(res) {
+  const r = new Response(res.body, res);
+  for (const k in SEC_HEADERS) r.headers.set(k, SEC_HEADERS[k]);
+  return r;
+}
+
+// Files that are part of the repo, not of the shop.
+const HIDDEN_PATHS = new Set(['/worker.js', '/wrangler.toml', '/README.md', '/.assetsignore', '/.gitignore', '/package.json', '/package-lock.json']);
+
+const ROBOTS_TXT = 'User-agent: *\nAllow: /\nDisallow: /stock/\nDisallow: /api/\n\nSitemap: https://zahra-store.t9qk1b.workers.dev/sitemap.xml\n';
+
+// Best-effort per-IP limit for order submissions (per isolate, no storage cost).
+const RL_WINDOW_MS = 10 * 60 * 1000, RL_MAX = 15, RL = new Map();
+function rateLimited(ip) {
+  const now = Date.now();
+  let hits = RL.get(ip);
+  if (!hits) { hits = []; RL.set(ip, hits); }
+  while (hits.length && now - hits[0] > RL_WINDOW_MS) hits.shift();
+  if (hits.length >= RL_MAX) return true;
+  hits.push(now);
+  if (RL.size > 20000) for (const [k, v] of RL) { if (!v.length || now - v[v.length - 1] > RL_WINDOW_MS) RL.delete(k); }
+  return false;
+}
+
+async function turnstileOk(token, ip, env) {
+  if (!env.TURNSTILE_SECRET) return true; // not configured: never break the shop
+  if (!token) return false;
+  try {
+    const body = new URLSearchParams();
+    body.set('secret', env.TURNSTILE_SECRET);
+    body.set('response', String(token).slice(0, 2048));
+    if (ip && ip !== 'unknown') body.set('remoteip', ip);
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body });
+    const j = await r.json();
+    return j && j.success === true;
+  } catch (e) { return false; }
+}
+
+function foreignRequest(request) {
+  const origin = request.headers.get('origin');
+  if (origin) {
+    try { if (new URL(origin).host !== 'zahra-store.t9qk1b.workers.dev') return true; } catch { return true; }
+  }
+  const site = request.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') return true;
+  return false;
+}
+
 function csvCell(v) {
-  const s = String(v == null ? '' : v);
+  let s = String(v == null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
@@ -31,21 +89,31 @@ function itemsText(items) {
   }).filter(Boolean).join(' | ');
 }
 
-async function recordOrder(request, env) {
+// 20% individual-product promo window (Cairo): Dec 5 00:00 to Dec 7 23:59, 2026.
+function inPromoWindow() { const t = Date.now(); return t >= Date.parse('2026-12-05T00:00:00+02:00') && t <= Date.parse('2026-12-07T23:59:59+02:00'); }
+function promoPct(o) { return Number(o.discount_pct) === 20 && Number(o.discount) > 0 ? 20 : 0; }
+
+async function recordOrder(request, env, ip) {
   let o;
   try { o = await request.json(); } catch { return new Response('bad json', { status: 400 }); }
-  const name = String(o.name || '').trim();
-  const phone = String(o.phone || '').trim();
+  if (!(await turnstileOk(o.turnstile_token, ip, env))) return new Response('captcha required', { status: 403 });
+  const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+  const name = clip(o.name, 80);
+  const phone = clip(o.phone, 20);
   if (!name || !phone) return new Response('name and phone required', { status: 400 });
   const rec = {
     name, phone,
-    phone2: String(o.phone2 || ''),
-    city: String(o.city || ''), address: String(o.address || ''), notes: String(o.notes || ''),
+    phone2: clip(o.phone2, 20),
+    city: clip(o.city, 60), address: clip(o.address, 300), notes: clip(o.notes, 500),
     ts: o.ts || new Date().toISOString(),
     ref: '',
     items: cleanItems(o.items),
     total: Number(o.total) || 0,
-    source: 'store'
+    source: 'store',
+    subtotal: Number(o.subtotal) || 0,
+    discount_pct: promoPct(o),
+    discount: promoPct(o) ? Math.max(0, Number(o.discount) || 0) : 0,
+    discount_ok: promoPct(o) ? inPromoWindow() : null
   };
   const id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   rec.ref = id.split('-').pop().toUpperCase();
@@ -58,7 +126,7 @@ async function downloadCsv(url, env) {
     return new Response('not found', { status: 404 });
   }
   const list = await env.ORDERS.list();
-  const rows = [['التاريخ', 'الاسم', 'الموبايل', 'موبايل إضافي', 'المحافظة/المدينة', 'العنوان', 'ملاحظات', 'رقم الطلب', 'المنتجات', 'الإجمالي', 'المصدر']];
+  const rows = [['التاريخ', 'الاسم', 'الموبايل', 'موبايل إضافي', 'المحافظة/المدينة', 'العنوان', 'ملاحظات', 'رقم الطلب', 'المنتجات', 'الإجمالي', 'المصدر', 'نسبة الخصم', 'قيمة الخصم']];
   const recs = [];
   for (const k of list.keys) {
     const v = await env.ORDERS.get(k.name, 'json');
@@ -66,7 +134,7 @@ async function downloadCsv(url, env) {
   }
   recs.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   for (const r of recs) {
-    rows.push([r.ts, r.name, r.phone, r.phone2 || '', r.city, r.address, r.notes, String(r.ref || String(r._key || '').split('-').pop()).toUpperCase(), itemsText(r.items), r.total != null && r.total !== '' && r.total !== 0 ? r.total : '', r.source || 'store']);
+    rows.push([r.ts, r.name, r.phone, r.phone2 || '', r.city, r.address, r.notes, String(r.ref || String(r._key || '').split('-').pop()).toUpperCase(), itemsText(r.items), r.total != null && r.total !== '' && r.total !== 0 ? r.total : '', r.source || 'store', r.discount_pct ? r.discount_pct + '%' : '', r.discount_pct && r.discount ? r.discount : '']);
   }
   const csv = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\n');
   return new Response(csv, {
@@ -172,21 +240,31 @@ async function statsPage(url, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.protocol === 'http:') {
+      return new Response(null, { status: 301, headers: { Location: 'https://' + url.host + url.pathname + url.search } });
+    }
+    if (HIDDEN_PATHS.has(url.pathname)) return new Response('not found', { status: 404 });
+    if (url.pathname === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return secure(new Response(ROBOTS_TXT, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+    }
     if (url.pathname === '/google9fdfea4b04787c83.html' && (request.method === 'GET' || request.method === 'HEAD')) {
       return new Response('google-site-verification: google9fdfea4b04787c83.html', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     }
     if (url.pathname === '/api/order' && request.method === 'POST') {
-      return recordOrder(request, env);
+      if (foreignRequest(request)) return secure(new Response('forbidden', { status: 403 }));
+      const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (rateLimited(ip)) return secure(new Response('too many requests', { status: 429 }));
+      return secure(await recordOrder(request, env, ip));
     }
     if (url.pathname === '/api/e' && request.method === 'POST') {
-      return recordEvent(request, env);
+      return secure(await recordEvent(request, env));
     }
     if (url.pathname === '/stats' && request.method === 'GET') {
-      return statsPage(url, env);
+      return secure(await statsPage(url, env));
     }
     if (url.pathname === '/orders.csv' && request.method === 'GET') {
-      return downloadCsv(url, env);
+      return secure(await downloadCsv(url, env));
     }
-    return env.ASSETS.fetch(request);
+    return secure(await env.ASSETS.fetch(request));
   }
 };
