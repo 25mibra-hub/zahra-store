@@ -1,0 +1,7 @@
+worker.js
+wrangler.toml
+README.md
+.assetsignore
+.gitignore
+package.json
+package-lock.json
