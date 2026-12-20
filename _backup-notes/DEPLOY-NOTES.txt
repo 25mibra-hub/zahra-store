@@ -1,0 +1,68 @@
+ZAHRA STORE - what is serving the live site as of 2026-12-10
+============================================================
+
+LIVE SITE
+  https://zahra-store.t9qk1b.workers.dev/
+  Worker name: zahra-store     Account id: b7e2f1ff4a51615c5413d8bd2b22ebd2
+  Cloudflare version: 8c72957f-42ce-458b-8d04-bb2705dd5f25  (version number 70)
+  Deployment id: 417dd46d-9f3f-436b-8fb1-dc41fc9587d5
+  Deployed at: 2026-12-10T04:07:07Z
+  Cloudflare version etag: 61c88336e4e2eb7a03efdf9f5b2ee57ff4d67cb528db3724918c7e2454118850
+    (this etag is Cloudflare's own hash over the version record, NOT the sha256 of the script bytes;
+     read it back with GET /accounts/<acct>/workers/scripts/zahra-store/versions/8c72957f-... )
+
+PROOF THAT THESE SOURCES ARE WHAT SERVES THE STORE
+  deployed-worker-8c72957f.js in this folder is the exact script part Cloudflare holds for this
+  version, pulled from the Workers API (GET /accounts/<acct>/workers/scripts/zahra-store/content/v2,
+  multipart part filename "worker.js").
+    sha256 93faee342d5871d51ba0ed492213b49ac594902ec63716b0c0d10de8bcbe8557  (32884 bytes)
+  A fresh build of the source tree in this folder is byte-identical to it:
+    npx wrangler@4 deploy --dry-run --outdir /tmp/dist      # wrangler 4.172.1
+    sha256 /tmp/dist/worker.js  -> 93faee342d5871d51ba0ed492213b49ac594902ec63716b0c0d10de8bcbe8557
+    cmp /tmp/dist/worker.js deployed-worker-8c72957f.js   -> identical
+  Source files:
+    worker.js    sha256 822c79a6225b6711e8fdfe76431eb56515cbe554872c25f80483a049e2e50e36  (31618 bytes)
+    index.html   sha256 282a1a9aface6dfd446cc1402c57877180684612b20b28294af4f7a4368ecd07  (134575 bytes)
+    admin.html   sha256 4ea55f28af9258654961e3ed7bdcfa5e5271c174f83609223ea10fc4649eeee7  (6001 bytes)
+    admin.js     sha256 217d6c124152eb3702d0f9cf45b280b4a85eb8aefed5f43712a0237f8f3b19be  (28365 bytes)
+    wrangler.toml sha256 in MANIFEST-sha256.txt
+  MANIFEST-sha256.txt lists sha256 + size for every file in the deploy tree (176 lines, one per file).
+
+WHAT IS IN THE TREE
+  175 files, 11 MB. 155 jpg photos, 4 png, plus the code and config above and the small stock/ sub-app
+  (stock/app.css, stock/app.js, stock/index.html, stock/manifest.webmanifest, stock/seed.js, stock/sw.js).
+  worker.js, wrangler.toml, README.md, .assetsignore, .gitignore, package.json, package-lock.json, .git,
+  .wrangler and node_modules are listed in .assetsignore, so they are NOT uploaded as assets.
+  Every photo and png is byte-identical to the public repo github.com/25mibra-hub/zahra-store at commit
+  a52d6e2 (unchanged by the panel work). Use the manifest to check them after a clone instead of moving
+  11 MB of images around.
+
+HOW THE PANEL WAS ADDED (vs commit a52d6e2)
+  worker.js   +381 lines: /admin routes and API, catalog injection into index.html, media store,
+              status column in the orders CSV, robots Disallow /admin, blocks /.git/ and /.wrangler/
+  admin.html  new: the RTL Arabic panel UI
+  admin.js    new: panel logic
+  index.html  +38 / -23 lines: hidden + liveProduct guards, cart cleanup, product ids never move
+  .assetsignore, robots.txt: small edits
+
+RUNTIME CONFIG
+  Bindings (from wrangler.toml): KV ORDERS dab5f4bf412640da9bbb94ce9a0f67df,
+  KV STATS 232f099472564d5ea6dc9c2c1bc14bf3, ASSETS binding with run_worker_first = true.
+  Secrets are set on the worker, not in the repo: ORDER_KEY (CSV and /stats key), ADMIN_KEY (panel login).
+  Nothing secret is in this folder. Do not put either secret in a repo.
+
+PRODUCT CATALOG: NOT IN KV YET
+  The KV key c:catalog:v1 does not exist right now (API GET returns 10009 key not found). No product edit
+  has been saved from the panel, so the storefront still serves the catalog built into index.html, which
+  is why GET /api/admin/catalog reports source "built-in".
+  So there is no KV catalog value to hand over, and a code-only restore is a complete restore today.
+  catalog-live-builtin.json is that catalog, extracted from the live page: 10 categories, 81 products.
+  It is a convenience copy, not a live binding: do NOT write it to c:catalog:v1 to "restore", because
+  creating that key switches the storefront from the built-in list to KV.
+
+ORDERS KV (counts only, no customer data in this handover)
+  4 order keys, all from the original store: 1796554695758-o775mu, 1796674969800-sz9ve3,
+  1796759055776-4yp24j, 1796759223449-9330qq. No test keys left behind.
+
+ROLLBACK
+  Pre-change build of the same tree (commit a52d6e2) is archived and deploys back in one command.

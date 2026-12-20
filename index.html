@@ -271,20 +271,34 @@ const NO_PROMO_CATS = ['باكدجات وسيتات'];
 const NO_PROMO_NAMES = ['بوكس الحمام المغربي', 'Dry oil عرض قطعتين'];
 function promoOn(){ const t = Date.now(); return t >= PROMO.from && t <= PROMO.to; }
 
-// Flatten products with ids
+// Flatten products with ids. An id must never move: it keys the cart, the product page link and the
+// stats counter. New products are appended (late:true) and a deleted product is only hidden, so
+// saved carts and shared links keep pointing at the same product.
 const PRODUCTS = [];
-[false,true].forEach(late => CATEGORIES.forEach((c, ci) => c.items.forEach(p => { if(!!p.late===late) PRODUCTS.push({...p, id: PRODUCTS.length, cat: c.label, catIndex: ci, noPromo: NO_PROMO_CATS.includes(c.label) || NO_PROMO_NAMES.includes(p.name)}); })));
+const CAT_ITEMS = CATEGORIES.map(() => []);
+[false,true].forEach(late => CATEGORIES.forEach((c, ci) => c.items.forEach(p => {
+  if(!!p.late===late){
+    const prod = {...p, id: PRODUCTS.length, cat: c.label, catIndex: ci, hidden: !!p.hidden, sort: Number(p.sort)||0, noPromo: NO_PROMO_CATS.includes(c.label) || NO_PROMO_NAMES.includes(p.name)};
+    PRODUCTS.push(prod); CAT_ITEMS[ci].push(prod);
+  }
+})));
+function visibleIn(ci){ return (CAT_ITEMS[ci]||[]).filter(p=>!p.hidden).sort((a,b)=>(a.sort-b.sort)||(a.id-b.id)); }
+function liveProduct(id){ const p = PRODUCTS[id]; return (p && !p.hidden) ? p : null; }
 
 let cart = {};
 try { cart = JSON.parse(localStorage.getItem('zahra-cart') || '{}'); } catch(e) { cart = {}; }
+// Drop lines that no longer point at a live product (hidden since the cart was saved).
+let cartDirty = false;
+Object.keys(cart).forEach(id => { if (!liveProduct(+id)) { delete cart[id]; cartDirty = true; } });
+if (cartDirty) { try { localStorage.setItem('zahra-cart', JSON.stringify(cart)); } catch(e) {} }
 let activeCat = -1;
 let query = '';
 
 function fmt(n){ return n.toLocaleString('en-EG') + ' جنيه'; }
 function saveCart(){ localStorage.setItem('zahra-cart', JSON.stringify(cart)); }
 function cartCount(){ return Object.values(cart).reduce((a,b)=>a+b,0); }
-function cartSubtotal(){ return Object.entries(cart).reduce((a,[id,q])=>a + PRODUCTS[id].price*q, 0); }
-function cartDiscount(){ if (!promoOn()) return 0; return Object.entries(cart).reduce((a,[id,q])=>a + (PRODUCTS[id].noPromo ? 0 : Math.round(PRODUCTS[id].price*q*PROMO.pct/100)), 0); }
+function cartSubtotal(){ return Object.entries(cart).reduce((a,[id,q])=>a + (liveProduct(+id) ? PRODUCTS[id].price*q : 0), 0); }
+function cartDiscount(){ if (!promoOn()) return 0; return Object.entries(cart).reduce((a,[id,q])=>a + (liveProduct(+id) && !PRODUCTS[id].noPromo ? Math.round(PRODUCTS[id].price*q*PROMO.pct/100) : 0), 0); }
 function cartTotal(){ return cartSubtotal() - cartDiscount(); }
 
 function renderCats(){
@@ -317,7 +331,7 @@ function renderGrid(){
   let html = '';
   CATEGORIES.forEach((c, ci) => {
     if (activeCat !== -1 && activeCat !== ci) return;
-    let items = c.items.map(p => PRODUCTS.find(x => x.name === p.name && x.catIndex === ci));
+    let items = visibleIn(ci);
     if (q) items = items.filter(p => (p.name + ' ' + (p.detail||'') + ' ' + c.label).includes(q));
     if (!items.length) return;
     html += `<h2 class="cat-title">${c.label}</h2><div class="grid">${items.map(cardHtml).join('')}</div>`;
@@ -357,7 +371,7 @@ function renderCartItems(){
   const body = document.getElementById('cartBody');
   const ids = Object.keys(cart);
   if (!ids.length){ body.innerHTML = `<div class="empty-msg">السلة فاضية، اختار اللي يعجبك من المتجر 🌿</div>`; return; }
-  body.innerHTML = ids.map(id => {
+  body.innerHTML = ids.filter(id => liveProduct(+id)).map(id => {
     const p = PRODUCTS[id], q = cart[id];
     return `<div class="cart-item">
       <img src="${p.photo}" alt="${p.name}">
@@ -419,7 +433,7 @@ function checkout(){
   err.style.display = 'none';
   const note0 = document.getElementById('orderNote'); if (note0) note0.style.display = 'none';
 
-  const lines = Object.keys(cart).map(id => {
+  const lines = Object.keys(cart).filter(id => liveProduct(+id)).map(id => {
     const p = PRODUCTS[id], q = cart[id];
     return `• ${p.name} × ${q} = ${p.price*q} جنيه`;
   });
@@ -435,7 +449,7 @@ function checkout(){
   // سجّل الطلب في الشيت (من غير ما يأثر على واتساب لو حصلت مشكلة)
   const order = {
     name, phone, phone2, city, address, notes,
-    items: Object.keys(cart).map(id => ({ name: PRODUCTS[id].name, qty: cart[id], price: PRODUCTS[id].price })),
+    items: Object.keys(cart).filter(id => liveProduct(+id)).map(id => ({ name: PRODUCTS[id].name, qty: cart[id], price: PRODUCTS[id].price })),
     total: cartTotal(),
     subtotal: cartSubtotal(),
     discount_pct: dsc > 0 ? PROMO.pct : 0,
@@ -474,7 +488,7 @@ function ppActions(p){
     : `<div class="stepper" style="flex:1;justify-content:center"><button onclick="changeQty(${p.id},1)">+</button><span>${q}</span><button onclick="changeQty(${p.id},-1)">−</button></div>`;
 }
 function renderProduct(id){
-  const p = PRODUCTS[id]; if(!p) return;
+  const p = liveProduct(id); if(!p) return;
   const box = document.getElementById('prod');
   const msg = `أهلاً ZAHRA 🌿 عايزة أطلب: ${p.name} (${p.price} جنيه)`;
   const rel = PRODUCTS.filter(x => x.catIndex === p.catIndex && x.id !== p.id).slice(0,4);
@@ -499,12 +513,12 @@ function closeProduct(){
 function routeProduct(){
   const m = location.hash.match(/^#p(\d+)$/);
   const box = document.getElementById('prod');
-  if (m && PRODUCTS[+m[1]]) renderProduct(+m[1]);
+  if (m && liveProduct(+m[1])) renderProduct(+m[1]);
   else { box.classList.remove('open'); document.title = 'ZAHRA NATURAL PRODUCTS'; }
 }
 window.addEventListener('hashchange', routeProduct);
 const _syncCart = syncCartUI;
-syncCartUI = function(){ _syncCart(); const m = location.hash.match(/^#p(\d+)$/); if (m && PRODUCTS[+m[1]]) { const box = document.getElementById('prod'); const y = box.scrollTop; renderProduct(+m[1]); box.scrollTop = y; } };
+syncCartUI = function(){ _syncCart(); const m = location.hash.match(/^#p(\d+)$/); if (m && liveProduct(+m[1])) { const box = document.getElementById('prod'); const y = box.scrollTop; renderProduct(+m[1]); box.scrollTop = y; } };
 routeProduct();
 
 /* ---- Reviews: loaded from reviews.json (only items with approved:true are shown) ---- */
@@ -560,7 +574,7 @@ const META_PIXEL_ID = '1191599743810607'; /* put the numeric Pixel ID between th
   const item=p=>({content_ids:['p'+p.id],content_name:p.name,content_type:'product',value:p.price,currency:cur});
   /* ViewContent: when a product page opens */
   let lastV=-1;
-  function view(){ const m=location.hash.match(/^#p(\d+)$/); if(m&&PRODUCTS[+m[1]]){ if(+m[1]!==lastV){ lastV=+m[1]; fbq('track','ViewContent',item(PRODUCTS[+m[1]])); } } else lastV=-1; }
+  function view(){ const m=location.hash.match(/^#p(\d+)$/); if(m&&liveProduct(+m[1])){ if(+m[1]!==lastV){ lastV=+m[1]; fbq('track','ViewContent',item(PRODUCTS[+m[1]])); } } else lastV=-1; }
   window.addEventListener('hashchange',view); view();
   /* AddToCart */
   const _add=addToCart; addToCart=function(id){ try{ fbq('track','AddToCart',item(PRODUCTS[id])); }catch(e){} return _add.apply(this,arguments); };

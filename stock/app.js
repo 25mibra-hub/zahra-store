@@ -3,6 +3,10 @@
   'use strict';
 
   var LS = 'zahra_stock_v1';
+  var SRV_KEY_LS = 'zahra_stock_srv_key';
+  var SRV_UPD_LS = 'zahra_stock_srv_upd';
+  var SRV_DEV_LS = 'zahra_stock_device';
+  var SRV = { key: null, updated: null, device: null, ready: false, booted: false, busy: false, status: 'off', timer: null, error: '' };
   var db = null;
   var deferredPrompt = null;
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredPrompt = e; render(); });
@@ -11,6 +15,7 @@
   /* ---------- storage ---------- */
   function save() {
     try { localStorage.setItem(LS, JSON.stringify(db)); } catch (e) { toast('المساحة على الجهاز اتملّت'); }
+    if (SRV.key && SRV.ready) srvQueue();
   }
   function load() {
     var raw = null;
@@ -21,6 +26,139 @@
       fresh.items.push({ id: 'pr_' + p.code, kind: 'product', name: p.name, cat: p.cat || '', code: p.code || '', photo: p.photo || '', unit: 'قطعة', min: 0, recipe: [] });
     });
     return fresh;
+  }
+
+  /* ---------- server copy ---------- */
+  function srvHdr() {
+    var h = { 'Content-Type': 'application/json' };
+    if (SRV.key) h['X-Stock-Key'] = SRV.key;
+    return h;
+  }
+  function srvDevice() {
+    if (SRV.device) return SRV.device;
+    var d = null;
+    try { d = localStorage.getItem(SRV_DEV_LS); } catch (e) {}
+    if (!d) {
+      d = 'dev_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      try { localStorage.setItem(SRV_DEV_LS, d); } catch (e) {}
+    }
+    SRV.device = d;
+    return d;
+  }
+  function srvRemember(updated) {
+    SRV.updated = updated || null;
+    try {
+      if (updated) localStorage.setItem(SRV_UPD_LS, updated);
+      else localStorage.removeItem(SRV_UPD_LS);
+    } catch (e) {}
+  }
+  function srvQueue() {
+    if (!SRV.key || !SRV.ready || !SRV.booted) return;
+    if (SRV.timer) clearTimeout(SRV.timer);
+    SRV.timer = setTimeout(function () { SRV.timer = null; srvPush(); }, 1500);
+  }
+  function srvAdopt(j, why) {
+    if (!j || !j.data) return false;
+    db = j.data;
+    if (!db.moves) db.moves = [];
+    if (!db.items) db.items = [];
+    srvRemember(j.updated);
+    try { localStorage.setItem(LS, JSON.stringify(db)); } catch (e) {}
+    recount();
+    render();
+    toast(why);
+    return true;
+  }
+  function srvPull(manual) {
+    if (!SRV.key) { if (manual) toast('اربط السيرفر الأول'); return; }
+    fetch('/api/stock', { headers: srvHdr(), cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+      .then(function (res) {
+        if (res.s === 401) { srvForget(); toast('كلمة السر مش مظبوطة، افصل واربط تاني'); return; }
+        if (!res.j || !res.j.ok) { SRV.status = 'err'; if (ui.screen === 'settings') render(); return; }
+        if (!res.j.data) { srvRemember(null); SRV.status = 'empty'; if (ui.screen === 'settings') render(); if (manual) toast('مفيش نسخة على السيرفر لسه'); return; }
+        SRV.status = 'ok';
+        if (manual) { srvAdopt(res.j, 'اتحمّلت نسخة السيرفر'); return; }
+        srvRemember(res.j.updated);
+        if (ui.screen === 'settings') render();
+      })
+      .catch(function () { SRV.status = 'offline'; if (ui.screen === 'settings') render(); if (manual) toast('مفيش نت دلوقتي'); });
+  }
+  function srvPush() {
+    if (!SRV.key) return;
+    var payload = { basedOn: SRV.updated, device: srvDevice(), data: db };
+    SRV.busy = true;
+    fetch('/api/stock', { method: 'PUT', headers: srvHdr(), credentials: 'same-origin', body: JSON.stringify(payload) })
+      .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+      .then(function (res) {
+        SRV.busy = false;
+        if (res.s === 409 && res.j && res.j.current) {
+          SRV.status = 'conflict';
+          srvAdopt(res.j.current, 'فيه نسخة أحدث من جهاز تاني، اتحمّلت هنا');
+          return;
+        }
+        if (res.s === 401) { srvForget(); toast('كلمة السر مش مظبوطة'); return; }
+        if (res.j && res.j.ok) { srvRemember(res.j.updated); SRV.status = 'ok'; }
+        else { SRV.status = 'err'; }
+        if (ui.screen === 'settings') render();
+      })
+      .catch(function () { SRV.busy = false; SRV.status = 'offline'; if (ui.screen === 'settings') render(); });
+  }
+  function srvForget() {
+    SRV.key = null; SRV.ready = false; SRV.status = 'off'; srvRemember(null);
+    try { localStorage.removeItem(SRV_KEY_LS); } catch (e) {}
+  }
+  function hasRealData() {
+    if (!db) return false;
+    if ((db.moves || []).length) return true;
+    return (db.items || []).some(function (i) { return i && i.kind === 'material'; });
+  }
+  function srvBoot() {
+    fetch('/api/stock', { headers: srvHdr(), cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
+      .then(function (res) {
+        if (res.s === 401) { srvForget(); SRV.booted = true; return; }
+        if (res.j && res.j.ok && res.j.data) {
+          SRV.booted = true; SRV.status = 'ok';
+          srvAdopt(res.j, 'اتحمّلت نسخة السيرفر');
+          return;
+        }
+        SRV.booted = true; SRV.status = 'empty';
+      })
+      .catch(function () { SRV.booted = true; SRV.status = 'offline'; if (ui.screen === 'settings') render(); });
+  }
+  function srvConnect() {
+    var k = window.prompt('كلمة سر لوحة التحكم (نفس بتاعة /admin). هتتخزن على الموبايل ده بس.');
+    if (!k) return;
+    SRV.key = k;
+    fetch('/api/stock', { headers: srvHdr(), cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) {
+        if (r.status === 401) { srvForget(); toast('كلمة السر غلط'); return null; }
+        return r.json().then(function (j) { return { s: r.status, j: j }; });
+      })
+      .then(function (res) {
+        if (!res) return;
+        try { localStorage.setItem(SRV_KEY_LS, k); } catch (e) {}
+        SRV.ready = true; SRV.booted = true;
+        if (res.j && res.j.data) {
+          var localRaw = null;
+          try { localRaw = localStorage.getItem(LS); } catch (e) {}
+          if (localRaw) { try { localStorage.setItem('zahra_stock_before_connect', localRaw); } catch (e) {} }
+          SRV.status = 'ok';
+          srvAdopt(res.j, 'اتصل بالسيرفر واتحمّلت نسخته');
+        } else {
+          SRV.status = 'empty';
+          if (hasRealData()) { toast('اتصل بالسيرفر، وبيرفع بياناتك'); srvPush(); }
+          else { toast('اتصل بالسيرفر. أول تعديل هيتحفظ لوحده'); }
+        }
+        if (ui.screen === 'settings') render();
+      })
+      .catch(function () { srvForget(); toast('مش عارف أوصل للسيرفر دلوقتي'); if (ui.screen === 'settings') render(); });
+  }
+  function fmtWhen(iso) {
+    if (!iso) return 'لسه مفيش';
+    try { return new Date(iso).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return iso; }
   }
   function uid(p) { return p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 
@@ -154,7 +292,7 @@
     body += '<div class="card"><h3>آخر الحركات</h3>' + (recent.length ? '<div class="list">' + recent.map(moveRow).join('') + '</div>'
       : '<div class="empty">مفيش حركات لسه. أول ما تسجّل تصنيع أو توريد هتلاقيها هنا.</div>') + '</div>';
     if (deferredPrompt) body += '<button class="btn gold" style="margin-bottom:12px" data-act="install">' + svg('down', 19) + ' ثبّت التطبيق على الشاشة</button>';
-    body += '<div class="muted" style="text-align:center;padding:6px 0 2px">البيانات محفوظة على الموبايل ده. اعمل نسخة احتياطية من الإعدادات</div>';
+    body += '<div class="muted" style="text-align:center;padding:6px 0 2px">' + (SRV.key ? 'البيانات محفوظة على الموبايل وعلى السيرفر' : 'البيانات محفوظة على الموبايل ده. اربط السيرفر من الإعدادات عشان تتحفظ برضه') + '</div>';
     return shell('مخزن زهرة', 'ZAHRA NATURAL PRODUCTS', body,
       { right: '<button class="icon-btn" data-act="nav" data-v="settings" aria-label="إعدادات">' + svg('gear', 20) + '</button>' });
   }
@@ -336,7 +474,24 @@
   function renderSettings() {
     recount();
     var size = 0; try { size = (localStorage.getItem(LS) || '').length; } catch (e) {}
-    var body = '<div class="card"><h3>نسخة احتياطية</h3><div class="muted" style="margin-bottom:10px">البيانات متخزنة على الموبايل ده بس. اعمل نسخة كل فترة، ولو غيّرت الموبايل حمّلها هنا.</div>' +
+    var srvLine;
+    if (!SRV.key) {
+      srvLine = 'مش متصل. اكتب كلمة سر اللوحة مرة واحدة، وبعد كده البيانات بتتحفظ على السيرفر لوحدها مع كل تعديل، وممكن تفتحها من أي موبايل.';
+    } else if (SRV.status === 'empty' && !SRV.updated) {
+      srvLine = 'متصل. لسه مفيش نسخة على السيرفر، وأول تعديل هيتحفظ لوحده.';
+    } else {
+      srvLine = 'متصل. آخر حفظ على السيرفر: ' + fmtWhen(SRV.updated)
+        + (SRV.status === 'offline' ? ' — مفيش نت دلوقتي، أول ما يرجع هيحفظ.' : (SRV.busy ? ' — بيحفظ دلوقتي…' : '.'));
+    }
+    var body = '<div class="card"><h3>نسخة على السيرفر</h3><div class="muted" style="margin-bottom:10px">' + srvLine + '</div>' +
+      '<div class="stack">' +
+      (SRV.key
+        ? '<button class="btn" data-act="srvNow">احفظ على السيرفر دلوقتي</button>' +
+          '<button class="btn soft" data-act="srvPull">حمّل نسخة السيرفر</button>' +
+          '<button class="btn soft" data-act="srvForget">افصل السيرفر</button>'
+        : '<button class="btn" data-act="srvConnect">اربط بالسيرفر</button>') +
+      '</div></div>';
+    body += '<div class="card"><h3>نسخة احتياطية (ملف)</h3><div class="muted" style="margin-bottom:10px">' + (SRV.key ? 'الملف ده نسخة إضافية تقدر تحتفظ بيها بره الموبايل والسيرفر.' : 'البيانات متخزنة على الموبايل ده بس. اعمل نسخة كل فترة، ولو غيّرت الموبايل حمّلها هنا.') + '</div>' +
       '<div class="stack"><button class="btn" data-act="export">' + svg('down', 19) + ' نزّل نسخة (ملف)</button>' +
       '<button class="btn soft" data-act="importClick">' + svg('up', 19) + ' استرجاع من ملف</button>' +
       '<input type="file" id="importFile" accept="application/json,.json" hidden data-act="importFile"></div></div>';
@@ -345,7 +500,7 @@
       '<div class="kv"><span class="k">منتجات</span><span class="num">' + products().length + '</span></div>' +
       '<div class="kv"><span class="k">حركات مسجلة</span><span class="num">' + db.moves.length + '</span></div>' +
       '<div class="kv"><span class="k">حجم البيانات</span><span class="num">' + Math.round(size / 1024) + ' كيلوبايت</span></div></div>';
-    body += '<div class="card"><h3>تصفير</h3><div class="muted" style="margin-bottom:10px">بيمسح كل الخامات والمنتجات والحركات من الموبايل. اعمل نسخة الأول.</div>' +
+    body += '<div class="card"><h3>تصفير</h3><div class="muted" style="margin-bottom:10px">' + (SRV.key ? 'بيمسح كل الخامات والمنتجات والحركات من الموبايل ومن السيرفر.' : 'بيمسح كل الخامات والمنتجات والحركات من الموبايل.') + ' اعمل نسخة الأول.</div>' +
       '<button class="btn danger" data-act="reset">امسح كل البيانات</button></div>';
     body += '<div class="card"><h3>عن التطبيق</h3><div class="muted">مخزن زهرة — متابعة خامات ومنتجات ZAHRA NATURAL PRODUCTS: أول مدة، وارد، صادر، وتصنيع بينقص الخامات حسب مكونات كل منتج. شغّال من غير نت بعد أول فتحة.</div></div>';
     return shell('إعدادات', 'نسخة احتياطية وبيانات', body, { back: true });
@@ -640,6 +795,10 @@
       case 'install':
         if (deferredPrompt) { deferredPrompt.prompt(); deferredPrompt = null; }
         break;
+      case 'srvConnect': srvConnect(); break;
+      case 'srvNow': SRV.ready = true; srvPush(); toast('بيحفظ على السيرفر…'); break;
+      case 'srvPull': srvPull(true); break;
+      case 'srvForget': srvForget(); render(); toast('اتفصل'); break;
       case 'export': exportData(); break;
       case 'importClick': document.getElementById('importFile').click(); break;
       case 'reset':
@@ -669,11 +828,21 @@
   });
 
   /* ---------- boot ---------- */
+  var rawLocal = null;
+  try { rawLocal = localStorage.getItem(LS); } catch (e) {}
+  try { SRV.key = localStorage.getItem(SRV_KEY_LS); } catch (e) {}
+  try { SRV.updated = localStorage.getItem(SRV_UPD_LS); } catch (e) {}
   db = load();
   if (!db.moves) db.moves = [];
   if (!db.items) db.items = [];
-  recount(); save();
+  recount();
+  SRV.ready = true;
+  save();
   render();
+  if (SRV.key) {
+    if (rawLocal) { SRV.booted = true; SRV.status = 'ok'; srvPull(false); }
+    else { srvBoot(); }
+  }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
   }
