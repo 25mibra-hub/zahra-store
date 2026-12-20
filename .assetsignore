@@ -5,3 +5,6 @@ README.md
 .gitignore
 package.json
 package-lock.json
+.git
+.wrangler
+node_modules
