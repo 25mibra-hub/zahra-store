@@ -557,7 +557,7 @@ function productPage(html, p) {
 }
 __name(productPage, "productPage");
 function sitemapXml(products, today) {
-  const urls = [SITE + "/"].concat(products.map((p) => SITE + "/p/" + p.id));
+  const urls = [SITE + "/", SITE + "/policies"].concat(products.map((p) => SITE + "/p/" + p.id));
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls.map((u, i) => "  <url>\n    <loc>" + u + "</loc>\n    <lastmod>" + today + "</lastmod>\n    <changefreq>" + (i === 0 ? "weekly" : "monthly") + "</changefreq>\n    <priority>" + (i === 0 ? "1.0" : "0.8") + "</priority>\n  </url>").join("\n") + "\n</urlset>\n";
 }
 __name(sitemapXml, "sitemapXml");
@@ -591,6 +591,15 @@ async function adminPage(env, url) {
   return new Response(await res.text(), { status: 200, headers: h });
 }
 __name(adminPage, "adminPage");
+async function policiesPage(env, url) {
+  const res = await env.ASSETS.fetch(new Request(url.origin + "/policies.html", { method: "GET" }));
+  if (!res.ok) return new Response("not found", { status: 404 });
+  const h = new Headers(res.headers);
+  h.set("Cache-Control", "no-store");
+  h.set("Content-Type", "text/html; charset=utf-8");
+  return new Response(await res.text(), { status: 200, headers: h });
+}
+__name(policiesPage, "policiesPage");
 async function adminApi(request, env, url) {
   const path = url.pathname;
   const method = request.method;
@@ -756,6 +765,7 @@ var worker_default = {
     if (url.pathname.startsWith("/api/admin/")) return secure(await adminApi(request, env, url));
     if (url.pathname === "/api/stock") return secure(await stockApi(request, env, url));
     if (url.pathname === "/admin" || url.pathname === "/admin/") return secure(await adminPage(env, url));
+    if (url.pathname === "/policies" || url.pathname === "/policies/") return secure(await policiesPage(env, url));
     if (url.pathname.startsWith("/media/")) return secure(await mediaResponse(env, url));
     if (url.pathname === "/robots.txt" && (request.method === "GET" || request.method === "HEAD")) {
       return secure(new Response(ROBOTS_TXT, { headers: { "Content-Type": "text/plain; charset=utf-8" } }));
